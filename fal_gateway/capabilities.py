@@ -44,7 +44,8 @@ def load_metadata(path: str | Path) -> dict:
         data = yaml.load(raw.decode("utf-8"), Loader=_UniqueLoader)
     except (UnicodeDecodeError, yaml.YAMLError) as error:
         raise ValueError("channel_metadata_invalid") from error
-    if not isinstance(data, dict) or set(data) != {"schema_version", "channel_id", "capabilities"}:
+    if (not isinstance(data, dict) or not {"schema_version", "channel_id", "capabilities"} <= set(data)
+            or set(data) - {"schema_version", "channel_id", "capabilities", "activity"}):
         raise ValueError("channel_metadata_shape")
     if data["schema_version"] != 1 or data["channel_id"] != "fal":
         raise ValueError("channel_metadata_identity")

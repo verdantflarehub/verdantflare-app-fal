@@ -61,6 +61,15 @@ class CapabilitiesTests(unittest.TestCase):
             self.assertEqual(submit.json()['error'], 'capability_not_supported')
         gateway.close()
 
+    def test_activity_declaration_is_accepted_and_unknown_keys_fail(self):
+        self.data['activity'] = {'service': 'fal-channel', 'port': 8000, 'path': '/v1/activity'}
+        self.write()
+        self.assertTrue(load_metadata(self.path)['capabilities'])
+        self.data['other'] = 1
+        self.write()
+        with self.assertRaisesRegex(ValueError, 'shape'):
+            load_metadata(self.path)
+
     def test_declared_catalog_cannot_claim_execution(self):
         self.data['capabilities'][0]['execution_state'] = 'adapter_connected_unverified'
         self.write()
