@@ -115,6 +115,9 @@ class ActivityTest(unittest.TestCase):
             self.assertEqual(client.get('/v1/activity').status_code, 401)
             headers = {'Authorization': 'Bearer ' + MANAGE, 'X-User-Id': 'admin', 'X-Organization-Id': 'org'}
             self.assertEqual(client.get('/v1/activity', headers=headers).json()['scope'], 'installation')
+            bare = {'Authorization': 'Bearer ' + MANAGE}
+            self.assertEqual(client.get('/v1/activity', headers=bare).json()['scope'], 'installation')
+            self.assertEqual(client.get('/v1/activity', headers={'Authorization': 'Bearer ' + EXECUTE}).status_code, 401)
             self.remote_state = 'timeout'
             response = client.get('/v1/activity', headers=headers)
             self.assertEqual(response.status_code, 503)

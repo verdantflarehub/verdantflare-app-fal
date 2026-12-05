@@ -490,6 +490,16 @@ def create_apps(gateway: Gateway | None = None, management_token: str | None = N
                         raise APIError("dashboard_asset_unavailable", 404) from None
                 return Response(data, headers={"Content-Type": mime, "Cache-Control": "no-store",
                                                "X-Content-Type-Options": "nosniff"})
+            if path == '/v1/activity':
+                # Installation-wide count for the Runtime upgrade gate (channel
+                # contract v1): the management credential alone authorizes it.
+                headers = request.headers.getlist("authorization")
+                if len(management_token) < 32 or len(headers) != 1 or not hmac.compare_digest(headers[0], "Bearer " + management_token):
+                    raise APIError("unauthorized", 401)
+                try:
+                    return respond(await run_in_threadpool(activity, gateway))
+                except ActivityUnavailable:
+                    return respond({'error': 'activity_unavailable'}, 503)
             org = authenticate(request, management_token, manage=True)
             if path.endswith('/estimate') and 'call_id' in request.path_params:
                 data = await body(request, 1024 * 1024)
@@ -527,11 +537,6 @@ def create_apps(gateway: Gateway | None = None, management_token: str | None = N
                     return respond(await run_in_threadpool(gateway.network.list, org))
                 except ProxyUnavailable:
                     raise APIError('proxy_unavailable', 503) from None
-            if path == '/v1/activity':
-                try:
-                    return respond(await run_in_threadpool(activity, gateway))
-                except ActivityUnavailable:
-                    return respond({'error': 'activity_unavailable'}, 503)
             if path in {'/v1/calls', '/v1/calls/search'}:
                 query = await filters(request, {'account_id', 'state', 'search', 'offset', 'limit',
                                                 'media', 'created_from', 'created_before'})
