@@ -55,8 +55,7 @@ class CapabilitiesTests(unittest.TestCase):
             self.assertEqual(admin.get('/v1/capabilities', headers=headers).status_code, 404)
             submit = runner.post('/v1/calls', headers={**headers, 'X-Organization-Id': 'org-one'},
                 json={'capability': 'video', 'model_id': 'minimax/h3-max/camera-controls',
-                      'idempotency_key': 'test-one', 'task_id': 'task-one', 'payload': {},
-                      'budget_limit': '1'})
+                      'idempotency_key': 'test-one', 'task_id': 'task-one', 'payload': {}})
             self.assertEqual(submit.status_code, 400)
             self.assertEqual(submit.json()['error'], 'capability_not_supported')
         gateway.close()

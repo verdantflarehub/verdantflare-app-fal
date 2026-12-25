@@ -30,7 +30,7 @@ def occupancy(row):
     reserved = None if row.get('reservation_unknown') else row['reservation_amount']
     if estimated is not None and (reserved is None or Decimal(estimated) > Decimal(reserved)):
         return {'amount': estimated, 'unit': 'USD', 'source': 'business_estimate'}
-    return {'amount': reserved, 'unit': 'USD', 'source': 'budget_limit' if reserved is not None else 'unknown'}
+    return {'amount': reserved, 'unit': 'USD', 'source': row.get('reservation_source', 'budget_limit') if reserved is not None else 'unknown'}
 
 
 def amount(value):
@@ -81,6 +81,8 @@ class Calls:
             columns = {row['name'] for row in db.execute('PRAGMA table_info(channel_calls)')}
             if 'finished_at' not in columns:
                 db.execute('ALTER TABLE channel_calls ADD COLUMN finished_at TEXT')
+            if 'reservation_source' not in columns:
+                db.execute("ALTER TABLE channel_calls ADD COLUMN reservation_source TEXT NOT NULL DEFAULT 'budget_limit'")
             if 'reservation_unknown' not in columns:
                 db.execute('ALTER TABLE channel_calls ADD COLUMN reservation_unknown INTEGER NOT NULL DEFAULT 0')
             if 'proxy_json' not in columns:
@@ -111,7 +113,7 @@ class Calls:
                 'budget': {'amount': row['budget_amount'], 'unit': 'USD',
                            'source': billing['estimate']['source'] if billing else 'unknown'},
                 'reservation': {'amount': None if row.get('reservation_unknown') else row['reservation_amount'],
-                                'unit': 'USD', 'source': 'unknown' if row.get('reservation_unknown') else 'budget_limit'},
+                                'unit': 'USD', 'source': 'unknown' if row.get('reservation_unknown') else row.get('reservation_source', 'budget_limit')},
                 'pricing': billing,
                 'settlement': {'amount': row['settlement_amount'], 'unit': 'USD',
                                'source': row['settlement_source']},
@@ -198,14 +200,14 @@ class Calls:
         known_occupancy = [Decimal(value['amount']) for value in effective if value['amount'] is not None]
         occupancy_total = {'amount': format(sum(known_occupancy, Decimal(0)), 'f') if known_occupancy or not amounts else None,
                            'unit': 'USD', 'unknown_count': len(amounts) - len(known_occupancy),
-                           'estimated_count': sum(value['source'] == 'business_estimate' for value in effective)}
+                           'estimated_count': sum(value['source'] in ('estimate', 'business_estimate') for value in effective)}
         return {'schema_version': 1, 'items': [self.project(row) for row in rows], 'total': len(amounts),
                 'accounts': [dict(row) for row in account_options],
                 'summary': {'task_count': len(amounts), 'budget': total('budget_amount'),
                             'settlement': total('settlement_amount'), 'budget_occupancy': occupancy_total}}
 
     @staticmethod
-    def _admit(db, organization, account_id, ceiling):
+    def _admit(db, organization, account_id):
         if account_id:
             account = Accounts.row(db, organization, account_id)
         else:
@@ -221,8 +223,6 @@ class Calls:
         # All keys sharing a quota subject share the same locked accounting boundary.
         peers = db.execute('SELECT registration_json FROM channel_accounts WHERE organization_id=? AND quota_subject_id=?',
                            (organization, account['quota_subject_id'])).fetchall()
-        limits = [Decimal(data['budget_limit']) for peer in peers
-                  if (data := json.loads(peer['registration_json'])).get('budget_limit') is not None]
         daily_limits = [data['daily_limit'] for peer in peers
                         if (data := json.loads(peer['registration_json'])).get('daily_limit') is not None]
         if daily_limits:
@@ -231,34 +231,23 @@ class Calls:
                                (organization, account['quota_subject_id'], datetime.now(UTC).date().isoformat())).fetchone()[0]
             if count >= min(daily_limits):
                 raise Conflict('daily_limit_reached')
-        charges = db.execute('SELECT c.*,' + ESTIMATE_FIELDS + ' FROM channel_calls c' + ESTIMATE_JOIN +
-                             'WHERE c.organization_id=? AND c.quota_subject_id=?',
-                             (organization, account['quota_subject_id'])).fetchall()
-        effective = [occupancy(row) for row in charges]
-        if limits and any(value['amount'] is None for value in effective):
-            raise Conflict('historical_cost_unknown')
-        committed = sum((Decimal(value['amount']) for value in effective if value['amount'] is not None), Decimal(0))
-        if limits and committed + Decimal(ceiling) > min(limits):
-            raise Conflict('budget_exceeded')
         return account, proxy
 
-    def reserve(self, organization, caller, operation, task, model, payload, account_id, ceiling):
-        # A ceiling is a reservation, never a fabricated preflight estimate or settlement.
-        if ceiling is None:
-            raise Conflict('cost_unknown')
-        ceiling = amount(ceiling)
-        if Decimal(ceiling) <= 0:
-            raise Conflict('cost_unknown')
-        canonical = json.dumps([task, model, payload, account_id, ceiling],
-                               sort_keys=True, separators=(',', ':'), ensure_ascii=False)
-        digest = hashlib.sha256(canonical.encode()).hexdigest()
+    def reserve(self, organization, caller, operation, task, model, payload, account_id):
+        def fingerprint(values):
+            canonical = json.dumps(values, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+            return hashlib.sha256(canonical.encode()).hexdigest()
+        inputs = [task, model, payload, account_id]
+        digest = fingerprint(inputs)
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             previous = db.execute('SELECT c.*,' + ESTIMATE_FIELDS + ' FROM channel_calls c' + ESTIMATE_JOIN +
                                   'WHERE c.organization_id=? AND c.caller_id=? AND c.operation_id=?',
                                   (organization, caller, operation)).fetchone()
             if previous:
-                if previous['digest'] != digest:
+                legacy = (previous['reservation_source'] == 'budget_limit'
+                          and previous['digest'] == fingerprint(inputs + [previous['reservation_amount']]))
+                if previous['digest'] != digest and not legacy:
                     raise Conflict('idempotency_conflict')
                 return dict(previous), False
             if db.execute('SELECT 1 FROM submissions WHERE organization_id=? AND operation_id=?',
@@ -266,38 +255,28 @@ class Calls:
                 raise Conflict('legacy_call_requires_recovery')
             billing = estimate(model, payload)
             estimated = billing['estimate']['amount']
-            if estimated is not None and Decimal(estimated) > Decimal(ceiling):
-                raise Conflict('budget_below_estimate')
-            account, proxy = self._admit(db, organization, account_id, ceiling)
+            account, proxy = self._admit(db, organization, account_id)
             call_id, timestamp = str(uuid.uuid4()), now()
             db.execute('''INSERT INTO channel_calls
                 (id,organization_id,caller_id,operation_id,digest,task_id,account_id,credential_version,
-                 quota_subject_id,model_id,state,reservation_amount,created_at,updated_at,proxy_json,budget_amount,billing_json)
-                VALUES (?,?,?,?,?,?,?,?,?,?,'acceptance_unknown',?,?,?,?,?,?)''',
+                 quota_subject_id,model_id,state,reservation_amount,created_at,updated_at,proxy_json,budget_amount,billing_json,reservation_unknown,reservation_source)
+                VALUES (?,?,?,?,?,?,?,?,?,?,'acceptance_unknown',?,?,?,?,?,?,?,?)''',
                 (call_id, organization, caller, operation, digest, task, account['id'],
-                 account['credential_version'], account['quota_subject_id'], model, ceiling, timestamp, timestamp,
-                 json.dumps(proxy), estimated, json.dumps(billing)))
+                 account['credential_version'], account['quota_subject_id'], model, estimated or '0', timestamp, timestamp,
+                 json.dumps(proxy), estimated, json.dumps(billing), int(estimated is None), 'estimate'))
             return dict(db.execute('SELECT * FROM channel_calls WHERE id=?', (call_id,)).fetchone()), True
 
-    def preflight(self, organization, model, payload, account_id, ceiling):
+    def preflight(self, organization, model, payload, account_id):
         billing = estimate(model, payload)
         result = {'schema_version': 1, 'channel_id': 'fal', 'model_id': model,
                   'can_submit': False, 'blocked_reason': None, 'pricing': billing,
                   'observed_at': now(), 'account_id': None,
                   'admission_scope': 'local_account_ledger; rechecked_on_create'}
         try:
-            if ceiling is None:
-                raise Conflict('cost_unknown')
-            ceiling = amount(ceiling)
-            if Decimal(ceiling) <= 0:
-                raise Conflict('cost_unknown')
-            estimated = billing['estimate']['amount']
-            if estimated is not None and Decimal(estimated) > Decimal(ceiling):
-                raise Conflict('budget_below_estimate')
             with self.store.connect() as db:
                 db.execute('PRAGMA query_only=ON')
                 db.execute('BEGIN')
-                account, _ = self._admit(db, organization, account_id, ceiling)
+                account, _ = self._admit(db, organization, account_id)
                 result.update(can_submit=True, account_id=account['id'])
         except Conflict as error:
             result['blocked_reason'] = str(error)

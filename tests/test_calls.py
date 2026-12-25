@@ -2,6 +2,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from fal_gateway.billing import REVIEWED_AT, VALID_UNTIL
 import base64
 import io
 import wave
@@ -27,6 +29,9 @@ def lip_audio(seconds=5):
 
 class CallsTest(unittest.TestCase):
     def setUp(self):
+        self.pricing_clock = patch('fal_gateway.billing.pricing_time')
+        self.clock = self.pricing_clock.start()
+        self.clock.return_value = REVIEWED_AT.replace(day=29)
         self.temp = tempfile.TemporaryDirectory()
         self.key = Fernet.generate_key().decode()
         self.store = Store(str(Path(self.temp.name) / 'state.sqlite3'), self.key)
@@ -56,6 +61,7 @@ class CallsTest(unittest.TestCase):
         self.account = self.create_account('one', default=True)
 
     def tearDown(self):
+        self.pricing_clock.stop()
         self.client.close()
         self.gateway.client.close()
         self.temp.cleanup()
@@ -63,13 +69,55 @@ class CallsTest(unittest.TestCase):
     def create_account(self, operation, default=False):
         account = self.accounts.create('org', 'admin', operation, {
             'api_url': 'https://queue.fal.run', 'api_key': KEY, 'proxy': {'mode': 'direct'},
-            'default': default, 'quota_subject_id': 'shared', 'registration': {'budget_limit': '10'}})
+            'default': default, 'quota_subject_id': 'shared', 'registration': {}})
         return self.accounts.checked('org', 'admin', account['account_id'], account['revision'], 'active')
 
     def submit(self, operation='op', **extra):
         return self.client.post('/v1/calls', headers=self.headers, json={
             'idempotency_key': operation, 'task_id': 'task', 'model_id': MODEL,
-            'capability': 'video', 'payload': PAYLOAD, 'budget_limit': '6', **extra})
+            'capability': 'video', 'payload': PAYLOAD, **extra})
+
+    def test_old_order_digest_recovers_without_resubmission(self):
+        import hashlib
+        import json
+        old = self.submit().json()
+        canonical = json.dumps(['task', MODEL, PAYLOAD, None, '6'], sort_keys=True,
+                               separators=(',', ':'), ensure_ascii=False)
+        with self.store.connect() as db:
+            db.execute("UPDATE channel_calls SET digest=?,reservation_source='budget_limit',reservation_amount='6' WHERE id=?",
+                       (hashlib.sha256(canonical.encode()).hexdigest(), old['call_id']))
+            db.execute("UPDATE channel_accounts SET registration_json=?", (json.dumps({'budget_limit': '0'}),))
+        self.assertEqual(self.submit().json()['call_id'], old['call_id'])
+        self.assertEqual(self.submit(task_id='different').json()['error'], 'idempotency_conflict')
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.submit('next').json()['accepted'])
+
+    def test_cost_by_counts_only(self):
+        spec = dict(resolution='480P', duration=5, images=6, videos=0, audios=0)
+        def quote(**changes):
+            return self.client.post('/v1/cost', headers=self.headers,
+                                    json={'model_id': MODEL, 'spec': spec | changes})
+        self.assertEqual(quote().json()['estimate']['amount'], '0.33')
+        for changes in (dict(images=True), dict(images=10), dict(prompt='private'), dict(images=0)):
+            self.assertEqual(quote(**changes).status_code, 400)
+        self.clock.return_value = VALID_UNTIL
+        self.assertIsNone(quote().json()['estimate']['amount'])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.gateway.calls.list('org')['total'], 0)
+
+    def test_expired_price_is_unknown_and_does_not_block_execution(self):
+        self.clock.return_value = VALID_UNTIL
+        quote = self.client.post('/v1/cost', headers=self.headers, json={'model_id': MODEL, 'payload': PAYLOAD}).json()
+        self.assertIsNone(quote['estimate']['amount'])
+        self.assertEqual(quote['reason_code'], 'pricing_review_required')
+        self.assertNotIn('rates', quote)
+        self.assertEqual(self.sent, [])
+        result = self.submit().json()
+        self.assertTrue(result['accepted'])
+        for key in ('reservation', 'budget', 'settlement', 'budget_occupancy'):
+            self.assertIsNone(result[key]['amount'])
+        self.assertEqual(self.submit().json(), result)
+        self.assertEqual(len(self.sent), 1)
 
     def test_draining_rejects_both_submission_paths_but_keeps_original_reads(self):
         first = self.submit().json()
@@ -127,8 +175,8 @@ class CallsTest(unittest.TestCase):
         self.assertEqual(quote.status_code, 200)
         self.assertEqual(quote.json()['estimate']['amount'], '0.40')
         rejected = self.submit(model_id=LIP_MODEL, payload=payload, budget_limit='0.39')
-        self.assertEqual(rejected.status_code, 409)
-        self.assertEqual(rejected.json()['error'], 'budget_below_estimate')
+        self.assertEqual(rejected.status_code, 422)
+        self.assertEqual(rejected.json()['error'], 'unsupported_parameter')
         self.assertEqual(self.sent, [])
         for invalid in ('data:audio/wav;base64,AAAA', lip_audio(4.9), lip_audio(15.1)):
             rejected = self.submit(model_id=LIP_MODEL, payload=dict(payload, audio_url=invalid))
@@ -144,7 +192,8 @@ class CallsTest(unittest.TestCase):
         call_id = response.json()['call_id']
         stored = self.gateway.calls.get('org', call_id, 'video-mcp')
         self.assertEqual(stored['model_id'], SD2_MODEL)
-        self.assertEqual(stored['reservation_amount'], '6')
+        self.assertTrue(stored['reservation_unknown'])
+        self.assertIsNone(response.json()['reservation']['amount'])
         self.assertTrue(self.urls[-1].endswith('/bytedance/seedance-2.0/reference-to-video'))
         self.assertEqual(self.client.get('/v1/calls/' + call_id, headers=self.headers).json()['state'], 'completed')
         self.assertTrue(self.urls[-1].endswith('/bytedance/seedance-2.0/requests/original-request/status'))
@@ -179,21 +228,21 @@ class CallsTest(unittest.TestCase):
         self.assertEqual(self.submit().json()['error'], 'account_disabled')
         self.assertEqual(self.sent, [])
 
-    def test_unknown_survives_restart_and_blocks_shared_budget(self):
+    def test_unknown_survives_restart_without_blocking_other_orders(self):
         self.mode = 'timeout'
         first = self.submit().json()
         self.assertIsNone(first['accepted'])
         self.assertEqual(first['state'], 'acceptance_unknown')
         second = self.create_account('two', default=True)
         self.assertEqual(self.submit().json(), first)
-        self.assertEqual(self.submit('new', account_id=second['account_id']).json()['error'], 'budget_exceeded')
+        self.assertEqual(self.submit('new', account_id=second['account_id']).status_code, 200)
         reopened = Calls(Store(str(self.store.path), self.key))
         self.assertEqual(reopened.by_operation('org', 'video-mcp', 'op'), first)
-        self.assertEqual(len(self.sent), 1)
-        self.assertEqual(self.submit(budget_limit='5').json()['error'], 'idempotency_conflict')
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(self.submit(budget_limit='5').json()['error'], 'unsupported_parameter')
 
-    def test_rejected_releases_reservation_and_missing_cost_refuses(self):
-        self.assertEqual(self.submit(budget_limit=None).json()['error'], 'cost_unknown')
+    def test_rejected_releases_reservation_and_legacy_cap_refused(self):
+        self.assertEqual(self.submit(budget_limit=None).json()['error'], 'unsupported_parameter')
         self.assertEqual(self.sent, [])
         self.mode = 'reject'
         rejected = self.submit().json()
@@ -201,21 +250,21 @@ class CallsTest(unittest.TestCase):
         self.mode = 'success'
         self.assertTrue(self.submit('new').json()['accepted'])
 
-    def test_concurrent_keys_cannot_overspend_shared_budget(self):
+    def test_concurrent_keys_not_gated_by_shared_spending(self):
         second = self.create_account('two')
 
         def reserve(args):
             operation, account = args
             try:
                 self.gateway.calls.reserve('org', 'video-mcp', operation, 'task', MODEL,
-                                           PAYLOAD, account, '6')
+                                           PAYLOAD, account)
                 return 'reserved'
             except Conflict as error:
                 return str(error)
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(reserve, [('one', self.account['account_id']), ('two', second['account_id'])]))
-        self.assertCountEqual(results, ['reserved', 'budget_exceeded'])
+        self.assertCountEqual(results, ['reserved', 'reserved'])
 
     def test_log_summary_is_filtered_and_unknown_is_not_zero(self):
         self.submit()

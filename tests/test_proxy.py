@@ -112,7 +112,7 @@ class ProxyExecutionTest(unittest.TestCase):
         return self.real_client(transport=httpx.MockTransport(upstream))
 
     def submit(self, operation='task'):
-        return self.gateway.submit_call(ORG, 'video', operation, operation, PAYLOAD, self.account['account_id'], '1')
+        return self.gateway.submit_call(ORG, 'video', operation, operation, PAYLOAD, self.account['account_id'])
 
     def test_original_proxy_survives_account_change_and_task_replay(self):
         with patch('fal_gateway.server.httpx.Client', side_effect=self.proxy_client):

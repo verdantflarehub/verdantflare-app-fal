@@ -49,7 +49,7 @@ class CallRefreshTest(unittest.TestCase):
             self.assertEqual(self.refresh([call['call_id']]).json()['unavailable'], 1)
         self.assertEqual(f.gateway.calls.get('org', call['call_id'])['state'], 'queued')
         f.mode = 'timeout'
-        uncertain = f.submit('unknown', budget_limit='3').json()
+        uncertain = f.submit('unknown').json()
         f.sent.clear()
         self.assertEqual(self.refresh([uncertain['call_id']]).json()['unchanged'], 1)
         self.assertEqual(f.sent, [])

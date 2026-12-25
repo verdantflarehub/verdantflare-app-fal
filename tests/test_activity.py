@@ -81,7 +81,7 @@ class ActivityTest(unittest.TestCase):
             'api_url': 'https://queue.fal.run', 'api_key': KEY, 'proxy': {'mode': 'direct'}})
         account = Accounts(self.store).checked('org', 'admin', account['account_id'], account['revision'], 'active')
         item, _ = self.gateway.calls.reserve('org', 'video', 'operation', 'task',
-            'minimax/h3/reference-to-video', PAYLOAD, account['account_id'], '1')
+            'minimax/h3/reference-to-video', PAYLOAD, account['account_id'])
         self.gateway.calls.accepted(item['id'], 'new-request')
         before = self.dump()
         self.assertEqual(activity(self.gateway)['active_count'], 0)

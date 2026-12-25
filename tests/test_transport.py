@@ -54,7 +54,7 @@ class TransportTest(unittest.TestCase):
                 'api_key': KEY, 'proxy': {'mode': 'direct'}})
             accounts.checked('org', 'admin', a['account_id'], a['revision'], 'active')
             gateway.check(KEY)
-            new = gateway.submit_call('org', 'video', 'new', 'task', PAYLOAD, a['account_id'], '1')
+            new = gateway.submit_call('org', 'video', 'new', 'task', PAYLOAD, a['account_id'])
             gateway.remote_call('org', 'video', new['call_id'])
             self.assertEqual({label for label, _, _ in used}, {'direct'})
             used.clear()

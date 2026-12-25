@@ -17,6 +17,8 @@
 
 ## 3. 授权与执行
 
+只读 `POST /v1/cost` 支持 H3 和 Seedance 通过 `model_id` 与 `spec` 查询。规格只包含分辨率 resolution、秒数 duration 和 images、videos、audios 三项数量。模型费率到期后返回未知金额及 pricing_review_required。预检和提交均拒绝旧上限参数，保留授权和每日次数检查。手工登记余额、预估费用和供应商结算分别记录。
+
 新版管理接口提供账号管理、启停、代理选择及调用日志；旧授权和限额接口保留历史恢复兼容。Key 验证使用 fal 官方需要 `models:requests:read` 的只读请求查询；成功仅证明此权限，不证明余额或生成资格。执行白名单包含原 `minimax/h3/reference-to-video` 480P 适配和 `bytedance/seedance-2.0/reference-to-video` 参考生视频适配；客户端不能指定任意端点。新任务使用 `/v1/calls`，将模型、账号、Key 版本和代理修订固定到持久记录；账号改代理后重新验证授权，旧任务仍按原引用恢复。
 
 执行提交先持久化幂等记录，再请求固定的 fal Queue 地址。结果不确定时保留未知受理，不自动重提。历史 Video fal 任务仍按其原适配器版本和旧 `/v1/submissions` 路径恢复。迁移前原任务使用环境出口，迁移后使用已核验并固定的 Network 引用，新账号直连不继承环境代理；解析失败不自动直连。媒体下载与项目 Artifact 仍由 Video MCP 完成，代理选择不改变该下载链路。

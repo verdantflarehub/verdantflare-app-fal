@@ -30,7 +30,7 @@ from .migration import backup_legacy, migrate_legacy, resolve_legacy_proxies
 from .activity import activity, ActivityUnavailable
 from .proxy import NetworkProxies, ProxyUnavailable, proxy_reference
 from .capabilities import load_metadata
-from .billing import BillingError, estimate, fetch_bill
+from .billing import BillingError, estimate, estimate_spec, fetch_bill
 from .errors import provider_failure, failure
 
 MODEL = "minimax/h3/reference-to-video"
@@ -51,6 +51,12 @@ ASPECT_RATIOS = {"adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
 class APIError(Exception):
     def __init__(self, code: str, status: int = 400, diagnostic=None):
         self.code, self.status, self.diagnostic = code, status, diagnostic
+
+
+def check_execution_fields(data):
+    for field in ('budget_limit', 'budget_unit', 'price_ceiling', 'budget_per_call', 'total_budget', 'points', 'platform_points'):
+        if field in data:
+            raise APIError('unsupported_parameter', 422, {'field': field})
 
 
 def respond(value: dict, status: int = 200):
@@ -296,8 +302,8 @@ class Gateway:
             self.calls.observed(submission_id, 'failed' if response.get('failed') else response['state'], response.get('error'))
         return response
 
-    def submit_call(self, org, caller, operation, task, payload, account, ceiling, model=MODEL):
-        item, fresh = self.calls.reserve(org, caller, operation, task, model, payload, account, ceiling)
+    def submit_call(self, org, caller, operation, task, payload, account, *, model=MODEL):
+        item, fresh = self.calls.reserve(org, caller, operation, task, model, payload, account)
         if not fresh:
             return self.calls.project(item)
         key = self.calls.credential(item)
@@ -661,7 +667,8 @@ def create_apps(gateway: Gateway | None = None, management_token: str | None = N
                 if request.headers.get('x-caller-id') != 'video-mcp':
                     raise APIError('forbidden', 403)
                 data = await body(request, 96 * 1024 * 1024)
-                if (set(data) - {'model_id', 'payload', 'account_id', 'budget_limit'}
+                check_execution_fields(data)
+                if (set(data) - {'model_id', 'payload', 'account_id'}
                         or not isinstance(data.get('model_id'), str)
                         or data['model_id'] not in CALL_MODELS or 'payload' not in data):
                     raise APIError('invalid_request')
@@ -673,7 +680,7 @@ def create_apps(gateway: Gateway | None = None, management_token: str | None = N
                         raise APIError('invalid_request') from None
                 payload = gateway.validate_payload(data['payload'], data['model_id'])
                 result = await run_in_threadpool(gateway.calls.preflight, org, data['model_id'],
-                                                 payload, account, data.get('budget_limit'))
+                                                 payload, account)
                 if not gateway.accepting:
                     result.update(can_submit=False, blocked_reason='channel_unavailable')
                 return respond(result)
@@ -681,6 +688,8 @@ def create_apps(gateway: Gateway | None = None, management_token: str | None = N
                 if request.headers.get('x-caller-id') != 'video-mcp':
                     raise APIError('forbidden', 403)
                 data = await body(request, 96 * 1024 * 1024)
+                if set(data) == {'model_id', 'spec'} and isinstance(data['model_id'], str):
+                    return respond(estimate_spec(data['model_id'], data['spec']))
                 if (set(data) != {'model_id', 'payload'} or not isinstance(data.get('model_id'), str)
                         or data['model_id'] not in CALL_MODELS):
                     raise APIError('invalid_request')
@@ -693,6 +702,7 @@ def create_apps(gateway: Gateway | None = None, management_token: str | None = N
                 caller = identity(request.headers.get('x-caller-id', ''))
                 if request.method == 'POST':
                     data = await body(request, 96 * 1024 * 1024)
+                    check_execution_fields(data)
                     model = data.get('model_id')
                     if not isinstance(model, str) or model not in CALL_MODELS or data.get('capability') != 'video':
                         raise APIError('capability_not_supported')
@@ -706,7 +716,7 @@ def create_apps(gateway: Gateway | None = None, management_token: str | None = N
                             raise APIError('invalid_account') from None
                     payload = gateway.validate_payload(data.get('payload'), model)
                     return respond(await run_in_threadpool(gateway.submit_call, org, caller, operation,
-                        task, payload, account, data.get('budget_limit'), model))
+                        task, payload, account, model=model))
                 if 'operation_id' in request.path_params:
                     return respond(gateway.calls.by_operation(org, caller, request.path_params['operation_id']))
                 return respond(await run_in_threadpool(gateway.remote_call, org, caller,

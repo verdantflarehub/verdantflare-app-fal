@@ -15,7 +15,7 @@ class VideoPreflightTest(unittest.TestCase):
 
     def query(self, **updates):
         return self.fixture.client.post('/v1/video-preflight', headers=self.fixture.headers,
-            json={'model_id': MODEL, 'payload': PAYLOAD, 'budget_limit': '1', **updates})
+            json={'model_id': MODEL, 'payload': PAYLOAD, **updates})
 
     def snapshot(self):
         with self.fixture.store.connect() as db:
@@ -30,24 +30,24 @@ class VideoPreflightTest(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.fixture.sent, [])
 
-    def test_historical_unknown_blocks_read_and_create_without_rewriting(self):
+    def test_historical_unknown_preserved_without_blocking_new_orders(self):
         submitted = self.fixture.submit().json()
         with self.fixture.store.connect() as db:
             db.execute('UPDATE channel_calls SET reservation_unknown=1,settlement_amount=NULL WHERE id=?', (submitted['call_id'],))
         before, sent = self.snapshot(), list(self.fixture.sent)
         result = self.query().json()
-        self.assertFalse(result['can_submit'])
-        self.assertEqual(result['blocked_reason'], 'historical_cost_unknown')
+        self.assertTrue(result['can_submit'])
+        self.assertIsNone(result['blocked_reason'])
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.fixture.sent, sent)
         response = self.fixture.submit('new-after-unknown')
-        self.assertEqual(response.json()['error'], 'historical_cost_unknown')
-        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotEqual(response.json()['call_id'], submitted['call_id'])
 
     def test_shared_budget_and_daily_gate_match_reserve(self):
         self.fixture.submit()
-        result = self.query(budget_limit='6').json()
-        self.assertEqual(result['blocked_reason'], 'budget_exceeded')
+        result = self.query().json()
+        self.assertEqual(result['blocked_reason'], None)
         with self.fixture.store.connect() as db:
             row = db.execute('SELECT * FROM channel_accounts WHERE organization_id=?', ('org',)).fetchone()
             registration = json.loads(row['registration_json'])
@@ -55,15 +55,15 @@ class VideoPreflightTest(unittest.TestCase):
             db.execute('UPDATE channel_accounts SET registration_json=? WHERE id=?', (json.dumps(registration), row['id']))
         self.assertEqual(self.query().json()['blocked_reason'], 'daily_limit_reached')
 
-    def test_missing_or_low_budget_is_not_admitted(self):
-        self.assertEqual(self.query(budget_limit=None).json()['blocked_reason'], 'cost_unknown')
-        self.assertEqual(self.query(budget_limit='0.01').json()['blocked_reason'], 'budget_below_estimate')
+    def test_removed_fields_rejected_before_submission(self):
+        self.assertEqual(self.query(budget_limit=None).json()['error'], 'unsupported_parameter')
+        self.assertEqual(self.query(budget_limit='0.01').json()['error'], 'unsupported_parameter')
         self.assertEqual(self.fixture.sent, [])
 
     def test_authentication_and_payload_checks_precede_admission(self):
         for headers in ({}, {**self.fixture.headers, 'X-Caller-Id': 'other'}):
             result = self.fixture.client.post('/v1/video-preflight', headers=headers,
-                json={'model_id': MODEL, 'payload': PAYLOAD, 'budget_limit': '1'})
+                json={'model_id': MODEL, 'payload': PAYLOAD})
             self.assertIn(result.status_code, {401, 403})
         self.assertEqual(self.query(payload={**PAYLOAD, 'arbitrary_url': 'https://invalid.example'}).status_code, 400)
         self.assertEqual(self.fixture.sent, [])

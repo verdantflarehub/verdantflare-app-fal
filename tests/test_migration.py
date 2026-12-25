@@ -47,11 +47,11 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(self.gateway.calls.list('org')['items'][0]['call_id'], old['id'])
         self.assertEqual(self.gateway.submit('org', 'original', PAYLOAD), old)
         with self.assertRaisesRegex(Conflict, 'legacy_call_requires_recovery'):
-            self.gateway.calls.reserve('org', 'video', 'original', 'task', MODEL, PAYLOAD, None, '1')
+            self.gateway.calls.reserve('org', 'video', 'original', 'task', MODEL, PAYLOAD, None)
         with self.assertRaisesRegex(Conflict, 'channel_accounts_required'):
             self.gateway.submit('org', 'new-legacy', PAYLOAD)
         with self.assertRaisesRegex(Conflict, 'daily_limit_reached'):
-            self.gateway.calls.reserve('org', 'video', 'new', 'task', MODEL, PAYLOAD, None, '1')
+            self.gateway.calls.reserve('org', 'video', 'new', 'task', MODEL, PAYLOAD, None)
         with self.assertRaisesRegex(Conflict, 'channel_accounts_required'):
             self.store.candidate('org', 'another-test-key-long-enough', 2)
         migrate_legacy(self.store)
@@ -113,9 +113,10 @@ class MigrationTest(unittest.TestCase):
         migrate_legacy(self.store)
         account = self.imported()
         Accounts(self.store).patch('org', 'admin', account['account_id'], account['revision'],
-            {'registration': {'daily_limit': 10, 'budget_limit': '100'}})
-        with self.assertRaisesRegex(Conflict, 'historical_cost_unknown'):
-            self.gateway.calls.reserve('org', 'video', 'new', 'task', MODEL, PAYLOAD, None, '1')
+            {'registration': {'daily_limit': 10}})
+        row, fresh = self.gateway.calls.reserve('org', 'video', 'new', 'task', MODEL, PAYLOAD, None)
+        self.assertTrue(fresh)
+        self.assertEqual(row['reservation_source'], 'estimate')
 
     def test_existing_proxy_blocks_cutover_without_mutating_original_data(self):
         old = self.gateway.submit('org', 'original', PAYLOAD)

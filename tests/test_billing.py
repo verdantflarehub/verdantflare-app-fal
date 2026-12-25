@@ -103,8 +103,8 @@ class SettlementTest(unittest.TestCase):
         return self.management.post('/v1/calls/' + self.original_id + '/settlement/refresh',
             headers=headers or self.headers, json={'expected_revision': revision or self.original['revision'], **extra})
 
-    def test_verified_bill_unlocks_original_budget_without_rewriting_call(self):
-        self.assertEqual(self.f.submit('blocked').json()['error'], 'historical_cost_unknown')
+    def test_verified_bill_updates_settlement_without_rewriting_call(self):
+        self.assertTrue(self.f.gateway.calls.preflight('org', H3, PAYLOAD, None)['can_submit'])
         with patch('fal_gateway.server.fetch_bill', return_value=self.bill) as fetch:
             result = self.refresh()
             self.assertEqual(result.status_code, 200)
@@ -113,8 +113,8 @@ class SettlementTest(unittest.TestCase):
         for key in ('provider_request_id', 'model_id', 'accepted', 'state', 'reservation_unknown', 'reservation_amount', 'digest'):
             self.assertEqual(after[key], self.original[key])
         self.assertEqual(after['settlement_amount'], '0.123456789')
-        self.assertEqual(self.f.submit('allowed', budget_limit='9.8').status_code, 200)
-        self.assertEqual(self.f.submit('over', budget_limit='1').json()['error'], 'budget_exceeded')
+        self.assertEqual(self.f.submit('allowed').status_code, 200)
+        self.assertEqual(self.f.submit('over', budget_limit='1').json()['error'], 'unsupported_parameter')
         with self.f.store.connect() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM channel_call_settlements').fetchone()[0], 1)
 
@@ -246,8 +246,9 @@ class EstimateTest(unittest.TestCase):
         quote = estimate(H3, payload, at=NOW)
         self.assertEqual(quote['estimate']['amount'], '0.66')
         self.assertEqual(quote['estimate']['source'], 'official_price_table')
-        with self.assertRaisesRegex(BillingError, 'pricing_review_required'):
-            estimate(H3, payload, at=VALID_UNTIL)
+        expired = estimate(H3, payload, at=VALID_UNTIL)
+        self.assertIsNone(expired['estimate']['amount'])
+        self.assertEqual(expired['reason_code'], 'pricing_review_required')
 
     def test_sd2_video_references_change_rate_but_images_do_not_invent_tokens(self):
         payload = {'resolution': '720p', 'duration': 4, 'image_urls': ['image']}
@@ -265,7 +266,7 @@ class EstimateTest(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()['estimate']['amount'], '0.25')
             self.assertEqual(f.sent, [])
-            self.assertEqual(f.submit(budget_limit='0.24').json()['error'], 'budget_below_estimate')
+            self.assertEqual(f.submit(budget_limit='0.24').json()['error'], 'unsupported_parameter')
             self.assertEqual(f.sent, [])
             first = f.submit().json()
             with patch('fal_gateway.calls.estimate', side_effect=BillingError('pricing_review_required')):

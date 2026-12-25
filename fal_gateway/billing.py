@@ -33,10 +33,26 @@ def input_digest(model, payload):
         separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
 
 
-def estimate(model, payload, *, at=None):
-    observed = at or datetime.now(UTC)
-    if observed >= VALID_UNTIL:
-        raise BillingError('pricing_review_required')
+def pricing_time():
+    return datetime.now(UTC)
+
+
+def estimate_spec(model, spec):
+    if not isinstance(spec, dict) or set(spec) != {'resolution', 'duration', 'images', 'videos', 'audios'}:
+        raise BillingError('invalid_spec', 400)
+    if any(type(spec[key]) is not int or not 0 <= spec[key] <= limit
+           for key, limit in (('images', 9), ('videos', 3), ('audios', 3), ('duration', 15))):
+        raise BillingError('invalid_spec', 400)
+    count = spec['images'] + spec['videos'] + spec['audios']
+    if (not 1 <= count <= 12 or spec['duration'] < (4 if model == SD2 else 5)
+            or (model == SD2 and not (spec['images'] or spec['videos']))
+            or model not in (SD2, H3) or not isinstance(spec['resolution'], str)):
+        raise BillingError('invalid_spec', 400)
+    return estimate(model, spec, metadata_only=True)
+
+
+def estimate(model, payload, *, at=None, metadata_only=False):
+    observed = at or pricing_time()
     source = 'https://fal.ai/models/' + model
     value = {'schema_version': 1, 'model_id': model,
              'input_digest': input_digest(model, payload),
@@ -46,7 +62,8 @@ def estimate(model, payload, *, at=None):
     if model == H3:
         if payload.get('resolution') != '480P':
             raise BillingError('pricing_profile_not_supported')
-        extra_images = max(len(payload.get('reference_image_urls', [])) - 5, 0)
+        images = payload['images'] if metadata_only else len(payload.get('reference_image_urls', []))
+        extra_images = max(images - 5, 0)
         total = Decimal(payload['duration']) * Decimal('0.05') + extra_images * Decimal('0.08')
         value.update(estimate={'amount': format(total, 'f'), 'unit': 'USD', 'source': 'official_price_table'},
                      rates={'output_second': '0.05', 'extra_image': '0.08', 'free_images': 5},
@@ -75,12 +92,16 @@ def estimate(model, payload, *, at=None):
                                'source': 'official_price_table'},
                      rates={'output_second': str(unit_price), 'audio_seconds': str(seconds)}, reason_code=None)
     elif model == SD2 and payload.get('resolution') in {'480p', '720p'}:
-        video_reference = bool(payload.get('video_urls'))
+        video_reference = bool(payload['videos'] if metadata_only else payload.get('video_urls'))
         value.update(rates={'video_tokens_1000': '0.0086016' if video_reference else '0.014',
                             'video_reference': video_reference},
                      reason_code='provider_usage_required')
     else:
         raise BillingError('pricing_profile_not_supported')
+    if observed >= VALID_UNTIL:
+        value.pop('rates', None)
+        value.update(estimate={'amount': None, 'unit': 'USD', 'source': 'unknown'},
+                     reason_code='pricing_review_required')
     return value
 
 
@@ -101,6 +122,8 @@ def business_estimate(model, payload):
     if model != H3 or payload.get('resolution') != '480P':
         raise BillingError('business_estimate_not_supported')
     quote = estimate(model, payload)
+    if quote['estimate']['amount'] is None:
+        raise BillingError(quote['reason_code'])
     value = Decimal(quote['estimate']['amount']).quantize(Decimal('0.01'), rounding=ROUND_CEILING)
     evidence = {'schema_version': 1, 'model_id': model, 'input_digest': quote['input_digest'],
                 'duration_seconds': payload['duration'], 'resolution': payload['resolution'],

@@ -47,13 +47,13 @@ class Accounts:
 
     @staticmethod
     def registration(value):
-        if not isinstance(value, dict) or set(value) - {'balance', 'budget_limit', 'note', 'observed_at', 'daily_limit'}:
+        if not isinstance(value, dict) or set(value) - {'balance', 'note', 'observed_at', 'daily_limit'}:
             raise ValueError('invalid_registration')
         result = dict(value)
         daily_limit = value.get('daily_limit')
         if daily_limit is not None and (type(daily_limit) is not int or not 0 <= daily_limit <= 1000):
             raise ValueError('invalid_daily_limit')
-        for field in ('balance', 'budget_limit'):
+        for field in ('balance',):
             number = value.get(field)
             if number is None:
                 continue
@@ -87,7 +87,7 @@ class Accounts:
                 'api_url': row['api_url'], 'proxy': json.loads(row['proxy_json']),
                 'status': row['status'], 'default': bool(row['is_default']),
                 'quota_subject_id': row['quota_subject_id'],
-                'registration': json.loads(row['registration_json']),
+                'registration': {k: v for k, v in json.loads(row['registration_json']).items() if k != 'budget_limit'},
                 'revision': row['revision'], 'authorization_state': row['authorization_state'],
                 'created_at': row['created_at'], 'updated_at': row['updated_at']}
 
@@ -236,7 +236,9 @@ class Accounts:
                 raise ValueError('invalid_account')
             if status not in ({'archived'} if archive else {'active', 'disabled'}):
                 raise ValueError('invalid_status')
-            registration = self.registration(value.get('registration', json.loads(row['registration_json'])))
+            stored = json.loads(row['registration_json'])
+            stored.pop('budget_limit', None)
+            registration = self.registration(value.get('registration', stored))
             proxy = proxy_reference(value.get('proxy', json.loads(row['proxy_json'])))
             authorization = row['authorization_state'] if proxy == json.loads(row['proxy_json']) else 'pending_verification'
             timestamp = now()

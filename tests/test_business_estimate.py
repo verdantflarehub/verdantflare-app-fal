@@ -41,8 +41,8 @@ class BusinessEstimateTest(unittest.TestCase):
         with self.f.store.connect() as db:
             return list(db.iterdump())
 
-    def test_verified_estimate_restores_admission_without_changing_original_accounting(self):
-        self.assertEqual(self.f.submit('before').json()['error'], 'historical_cost_unknown')
+    def test_verified_estimate_preserves_admission_and_original_accounting(self):
+        self.assertTrue(self.f.gateway.calls.preflight('org', H3, PAYLOAD, None)['can_submit'])
         sent = list(self.f.sent)
         response = self.request()
         self.assertEqual(response.status_code, 200, response.text)
@@ -58,9 +58,9 @@ class BusinessEstimateTest(unittest.TestCase):
                     'digest', 'model_id', 'accepted', 'state', 'reservation_amount', 'reservation_unknown',
                     'settlement_amount', 'settlement_source', 'budget_amount', 'billing_json'):
             self.assertEqual(after[key], self.original[key], key)
-        result = self.f.gateway.calls.preflight('org', H3, PAYLOAD, None, '9.75')
+        result = self.f.gateway.calls.preflight('org', H3, PAYLOAD, None)
         self.assertTrue(result['can_submit'])
-        self.assertEqual(self.f.gateway.calls.preflight('org', H3, PAYLOAD, None, '9.76')['blocked_reason'], 'budget_exceeded')
+        self.assertEqual(self.f.gateway.calls.preflight('org', H3, PAYLOAD, None)['blocked_reason'], None)
         listing = self.f.gateway.calls.list('org')
         self.assertEqual(listing['items'][0]['business_estimate'], value['business_estimate'])
         self.assertEqual(listing['summary']['settlement']['unknown_count'], 1)
@@ -98,7 +98,7 @@ class BusinessEstimateTest(unittest.TestCase):
                     db.execute('UPDATE channel_calls SET state=?,accepted=? WHERE id=?', (state, accepted, self.identity))
                 response = self.request()
                 self.assertEqual(response.json()['error'], 'business_estimate_requires_completed_call')
-                self.assertEqual(self.f.gateway.calls.preflight('org', H3, PAYLOAD, None, '1')['blocked_reason'], 'historical_cost_unknown')
+                self.assertEqual(self.f.gateway.calls.preflight('org', H3, PAYLOAD, None)['blocked_reason'], None)
 
     def test_repeat_is_idempotent_and_conflicting_evidence_cannot_overwrite(self):
         first = self.request().json()
@@ -123,37 +123,37 @@ class BusinessEstimateTest(unittest.TestCase):
         self.assertEqual(value['budget_occupancy'], {'amount': '0.30', 'unit': 'USD', 'source': 'fal_billing_events'})
         self.assertEqual(value['business_estimate']['amount'], '0.25')
         self.assertEqual(self.f.gateway.calls.settle_bill(current, 'admin', bill), value)
-        self.assertTrue(self.f.gateway.calls.preflight('org', H3, PAYLOAD, None, '9.70')['can_submit'])
+        self.assertTrue(self.f.gateway.calls.preflight('org', H3, PAYLOAD, None)['can_submit'])
         self.assertEqual(self.request(revision=value['revision']).json()['error'], 'business_estimate_not_required')
         self.assertEqual(self.f.gateway.calls.list('org')['summary']['budget_occupancy']['estimated_count'], 0)
 
     def test_known_reservation_is_not_reduced_to_smaller_estimate(self):
         with self.f.store.connect() as db:
-            db.execute("UPDATE channel_calls SET reservation_unknown=0,reservation_amount='6' WHERE id=?", (self.identity,))
+            db.execute("UPDATE channel_calls SET reservation_unknown=0,reservation_source='budget_limit',reservation_amount='6' WHERE id=?", (self.identity,))
         value = self.request().json()
         self.assertEqual(value['budget_occupancy'], {'amount': '6', 'unit': 'USD', 'source': 'budget_limit'})
-        self.assertEqual(self.f.gateway.calls.preflight('org', H3, PAYLOAD, None, '4.01')['blocked_reason'], 'budget_exceeded')
+        self.assertEqual(self.f.gateway.calls.preflight('org', H3, PAYLOAD, None)['blocked_reason'], None)
 
-    def test_estimate_above_known_reservation_is_used_and_other_unknown_calls_still_block(self):
+    def test_estimate_above_known_reservation_is_used_and_other_unknown_calls_do_not_block(self):
         with self.f.store.connect() as db:
             db.execute("UPDATE channel_calls SET reservation_unknown=0,reservation_amount='0.10' WHERE id=?", (self.identity,))
         self.assertEqual(self.request().json()['budget_occupancy']['amount'], '0.25')
-        second = self.f.submit('second', budget_limit='1').json()['call_id']
+        second = self.f.submit('second').json()['call_id']
         with self.f.store.connect() as db:
             db.execute("UPDATE channel_calls SET reservation_unknown=1,reservation_amount='0' WHERE id=?", (second,))
-        self.assertEqual(self.f.gateway.calls.preflight('org', H3, PAYLOAD, None, '1')['blocked_reason'], 'historical_cost_unknown')
+        self.assertEqual(self.f.gateway.calls.preflight('org', H3, PAYLOAD, None)['blocked_reason'], None)
 
-    def test_concurrent_budget_reservations_cannot_exceed_remaining_occupancy(self):
+    def test_concurrent_requests_are_independent_of_occupancy(self):
         self.request()
         def reserve(index):
             try:
-                self.f.gateway.calls.reserve('org', 'video-mcp', f'parallel-{index}', f'task-{index}', H3, PAYLOAD, None, '6')
+                self.f.gateway.calls.reserve('org', 'video-mcp', f'parallel-{index}', f'task-{index}', H3, PAYLOAD, None)
                 return 'allowed'
             except Conflict as error:
                 return str(error)
         with ThreadPoolExecutor(max_workers=2) as executor:
             results = list(executor.map(reserve, (1, 2)))
-        self.assertCountEqual(results, ['allowed', 'budget_exceeded'])
+        self.assertCountEqual(results, ['allowed', 'allowed'])
 
     def test_only_supported_fixed_price_profiles_and_bounded_requests(self):
         with self.f.store.connect() as db:
