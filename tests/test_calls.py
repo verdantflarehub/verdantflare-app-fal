@@ -77,6 +77,20 @@ class CallsTest(unittest.TestCase):
             'idempotency_key': operation, 'task_id': 'task', 'model_id': MODEL,
             'capability': 'video', 'payload': PAYLOAD, **extra})
 
+    def test_retired_fields_report_name_without_submission(self):
+        for field in ('budget_limit', 'budget_unit', 'price_ceiling', 'budget_per_call',
+                      'total_budget', 'points', 'platform_points'):
+            for extra in ({field: None}, {'payload': {**PAYLOAD, field: 0}}):
+                result = self.submit(**extra)
+                self.assertEqual(result.status_code, 422)
+                body = result.json()
+                self.assertEqual(body['error'], 'unsupported_parameter')
+                self.assertEqual(body['field'], field)
+                self.assertEqual(body['diagnostic']['field'], field)
+                self.assertIn('Update', body['message'])
+                self.assertFalse(body['accepted'])
+        self.assertEqual(self.sent, [])
+
     def test_old_order_digest_recovers_without_resubmission(self):
         import hashlib
         import json

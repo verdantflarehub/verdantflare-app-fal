@@ -54,13 +54,17 @@ class APIError(Exception):
 
 
 def check_execution_fields(data):
+    payload = data.get('payload')
     for field in ('budget_limit', 'budget_unit', 'price_ceiling', 'budget_per_call', 'total_budget', 'points', 'platform_points'):
-        if field in data:
+        if field in data or (isinstance(payload, dict) and field in payload):
             raise APIError('unsupported_parameter', 422, {'field': field})
 
 
 def respond(value: dict, status: int = 200):
     if status >= 400:
+        if value.get('error') == 'unsupported_parameter' and 'field' in value.get('diagnostic', {}):
+            value = {**value, 'field': value['diagnostic']['field'], 'accepted': False,
+                     'message': 'Update the client before submitting.'}
         code = str(value.get('error', '')).upper()
         value = {**value, 'code': code if re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}', code) else 'REQUEST_FAILED'}
     return JSONResponse(value, status_code=status, headers={"Cache-Control": "no-store"})
