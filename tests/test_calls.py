@@ -106,6 +106,44 @@ class CallsTest(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertTrue(self.submit('next').json()['accepted'])
 
+    def test_pre_migration_orders_stay_pinned_across_default_change_and_reopen(self):
+        import hashlib
+        import json
+
+        known = self.submit("known").json()
+        self.mode = "timeout"
+        pending = self.submit("unknown").json()
+        self.assertIsNone(pending["accepted"])
+        with self.store.connect() as db:
+            # Match the 0.2.22 ledger in this test's private database.
+            db.execute("ALTER TABLE channel_calls DROP COLUMN reservation_source")
+            for call, ceiling in ((known, "6"), (pending, "3")):
+                canonical = json.dumps(["task", MODEL, PAYLOAD, None, ceiling], sort_keys=True,
+                                       separators=(",", ":"), ensure_ascii=False)
+                db.execute("UPDATE channel_calls SET digest=?, reservation_amount=? WHERE id=?",
+                           (hashlib.sha256(canonical.encode()).hexdigest(), ceiling, call["call_id"]))
+
+        self.gateway.calls = Calls(Store(str(self.store.path), self.key))
+        second = self.create_account("two", default=True)
+        for operation, original, ceiling in (("known", known, "6"), ("unknown", pending, "3")):
+            replay = self.submit(operation).json()
+            self.assertEqual(replay["call_id"], original["call_id"])
+            self.assertEqual(replay["account_id"], self.account["account_id"])
+            self.assertEqual(replay["accepted"], original["accepted"])
+            row = self.gateway.calls.get("org", original["call_id"])
+            self.assertEqual((row["reservation_source"], row["reservation_amount"]), ("budget_limit", ceiling))
+            self.assertEqual(self.submit(operation, account_id=second["account_id"]).json()["error"],
+                             "idempotency_conflict")
+        self.assertEqual(len(self.sent), 2)
+
+        self.mode = "success"
+        fresh = self.submit("fresh").json()
+        self.assertEqual(fresh["account_id"], second["account_id"])
+        reopened = Calls(Store(str(self.store.path), self.key))
+        self.assertEqual(reopened.get("org", fresh["call_id"])["reservation_source"], "estimate")
+        self.assertEqual(reopened.by_operation("org", "video-mcp", "unknown")["call_id"], pending["call_id"])
+        self.assertEqual(len(self.sent), 3)
+
     def test_cost_by_counts_only(self):
         spec = dict(resolution='480P', duration=5, images=6, videos=0, audios=0)
         def quote(**changes):

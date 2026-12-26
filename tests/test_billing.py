@@ -134,6 +134,26 @@ class SettlementTest(unittest.TestCase):
             self.assertEqual(self.refresh(amount='0').status_code, 400)
             fetch.assert_not_called()
 
+    def test_concurrent_same_bill_after_default_switch_is_applied_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.f.create_account("two", default=True)
+        calls = self.f.gateway.calls
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: calls.settle_bill(self.original, "admin", self.bill), range(8)))
+        self.assertTrue(all(result == results[0] for result in results))
+        reopened = Calls(Store(str(self.f.store.path), self.f.key))
+        after = reopened.get("org", self.original_id)
+        self.assertEqual(after["revision"], self.original["revision"] + 1)
+        self.assertEqual(after["settlement_amount"], self.bill["amount"])
+        for field in ("account_id", "credential_version", "digest", "provider_request_id"):
+            self.assertEqual(after[field], self.original[field])
+        with self.assertRaisesRegex(Conflict, "settlement_conflict"):
+            reopened.settle_bill(self.original, "admin", dict(self.bill, amount="1"))
+        self.assertEqual(reopened.get("org", self.original_id), after)
+        with self.f.store.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM channel_call_settlements").fetchone()[0], 1)
+
     def test_same_evidence_is_idempotent_and_different_evidence_cannot_overwrite(self):
         first = self.f.gateway.calls.settle_bill(self.original, 'admin', self.bill)
         second = self.f.gateway.calls.settle_bill(self.original, 'admin', self.bill)
