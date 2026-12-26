@@ -76,6 +76,39 @@ class ActivityTest(unittest.TestCase):
         self.assertEqual(self.requests[-1], ('GET', 'Key ' + KEY))
         self.assertEqual(before, self.dump())
 
+    def test_completed_import_supersedes_frozen_queue_without_upstream(self):
+        item = self.legacy()
+        migrate_legacy(self.store)
+        self.gateway.calls.observed(item['id'], 'completed')
+        self.remote_state = 'timeout'
+        before = self.dump()
+        result = activity(self.gateway)
+        self.assertEqual((result['submitted_count'], result['active_count']), (1, 0))
+        self.assertEqual(self.requests, [])
+        self.assertEqual(before, self.dump())
+
+    def test_completed_import_requires_matching_original_and_cutover(self):
+        item = self.legacy()
+        migrate_legacy(self.store)
+        self.gateway.calls.observed(item['id'], 'completed')
+        for field in ('organization_id', 'caller_id', 'operation_id', 'task_id', 'model_id',
+                      'digest', 'provider_request_id', 'credential_version', 'accepted', 'finished_at',
+                      'accounts_cutover'):
+            with self.subTest(field=field), self.store.connect() as db:
+                if field == 'accounts_cutover':
+                    db.execute("DELETE FROM channel_metadata WHERE name='accounts_cutover'")
+                else:
+                    original = db.execute(f'SELECT {field} FROM channel_calls').fetchone()[0]
+                    other = {'credential_version': 99, 'accepted': 0, 'finished_at': None}.get(field, 'other')
+                    db.execute(f'UPDATE channel_calls SET {field}=?', (other,))
+                db.commit()
+                with self.assertRaises(ActivityUnavailable):
+                    activity(self.gateway)
+                if field != 'accounts_cutover':
+                    db.execute(f'UPDATE channel_calls SET {field}=?', (original,))
+                    db.commit()
+        self.assertEqual(self.requests, [])
+
     def test_new_calls_use_saved_key_and_do_not_update_log(self):
         account = Accounts(self.store).create('org', 'admin', 'create', {
             'api_url': 'https://queue.fal.run', 'api_key': KEY, 'proxy': {'mode': 'direct'}})
