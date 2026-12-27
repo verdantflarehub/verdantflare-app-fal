@@ -37,6 +37,10 @@ def pricing_time():
     return datetime.now(UTC)
 
 
+def lip_rate(resolution):
+    return Decimal('0.05' if resolution == '480P' else '0.08')
+
+
 def estimate_spec(model, spec):
     if not isinstance(spec, dict) or set(spec) != {'resolution', 'duration', 'images', 'videos', 'audios'}:
         raise BillingError('invalid_spec', 400)
@@ -85,7 +89,7 @@ def estimate(model, payload, *, at=None, metadata_only=False):
             seconds = Decimal(frames) / Decimal(rate)
         except (KeyError, TypeError, AttributeError, ValueError, EOFError, wave.Error, binascii.Error):
             raise BillingError('lip_sync_pcm_wav_required', 400) from None
-        unit_price = Decimal('0.05' if payload['resolution'] == '480P' else '0.08')
+        unit_price = lip_rate(payload['resolution'])
         value.update(price_version='fal-lip-sync-20261028',
                      reviewed_at=datetime(2026, 10, 28, tzinfo=UTC).isoformat(),
                      estimate={'amount': format(seconds * unit_price, 'f'), 'unit': 'USD',

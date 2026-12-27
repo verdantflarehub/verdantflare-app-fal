@@ -74,7 +74,7 @@ def load_metadata(path: str | Path) -> dict:
                 or not _IDENTIFIER.fullmatch(item["operation"])
                 or not isinstance(item["parameter_schema"], dict)
                 or not isinstance(item["execution_state"], str)
-                or item["execution_state"] not in {"catalog_only", "adapter_connected_unverified"}):
+                or item["execution_state"] not in {"catalog_only", "adapter_connected_unverified", "enabled"}):
             raise ValueError("channel_metadata_fields")
         if item["execution_state"] != "catalog_only" and endpoint not in _EXISTING_EXECUTION:
             raise ValueError("channel_metadata_execution_claim")

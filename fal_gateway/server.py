@@ -689,6 +689,14 @@ def create_apps(gateway: Gateway | None = None, management_token: str | None = N
                 if not gateway.accepting:
                     result.update(can_submit=False, blocked_reason='channel_unavailable')
                 return respond(result)
+            if request.url.path == '/v1/budget':
+                from .budget import inquiry
+                if (request.url.query or request.headers.getlist('x-caller-id') != ['video-mcp']
+                        or len(request.headers.getlist('x-organization-id')) != 1):
+                    return JSONResponse({'error': {'code': 'forbidden'}}, status_code=403,
+                                        headers={'Cache-Control': 'no-store'})
+                data, status = inquiry(await body(request, 4096), channel_metadata if gateway.accepting else None)
+                return JSONResponse(data, status_code=status, headers={'Cache-Control': 'no-store'})
             if request.url.path == '/v1/cost':
                 if request.headers.get('x-caller-id') != 'video-mcp':
                     raise APIError('forbidden', 403)
@@ -769,6 +777,7 @@ def create_apps(gateway: Gateway | None = None, management_token: str | None = N
         Route("/v1/limits", manage, methods=["GET", "PUT"]), Route("/v1/usage", manage)])
     execution = Starlette(routes=[Route("/health", health), Route("/v1/submissions", execute, methods=["POST"]),
         Route('/v1/capabilities', execute, methods=['GET']),
+        Route('/v1/budget', execute, methods=['POST']),
         Route('/v1/cost', execute, methods=['POST']),
         Route('/v1/video-preflight', execute, methods=['POST']),
         Route('/v1/calls', execute, methods=['POST']),

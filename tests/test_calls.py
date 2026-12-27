@@ -145,6 +145,45 @@ class CallsTest(unittest.TestCase):
         self.assertEqual(reopened.by_operation("org", "video-mcp", "unknown")["call_id"], pending["call_id"])
         self.assertEqual(len(self.sent), 3)
 
+    def test_budget_catalog_and_whole_orders(self):
+        reference, sync = 'video.generate.reference', 'video.transform.lip_sync'
+        entries = [dict(endpoint_id=model, operation=op, execution_state='enabled')
+                   for model, op in ((MODEL, reference), (SD2_MODEL, reference), (LIP_MODEL, sync))]
+        with (patch.dict('os.environ', {'CHANNEL_METADATA_FILE': 'fixture'}),
+              patch('fal_gateway.server.load_metadata', return_value=dict(capabilities=entries))):
+            _, execution = create_apps(self.gateway, MANAGE, EXECUTE)
+        client = TestClient(execution)
+        self.addCleanup(client.close)
+
+        def post(data):
+            return client.post('/v1/budget', headers=self.headers, json=data)
+        query = dict(action='list', operation=reference)
+        self.assertEqual(len(post(query).json()['models']), 2)
+        self.assertEqual(client.post('/v1/budget', headers=self.headers | {'X-Caller-Id': 'image-mcp'},
+                                     json=query).status_code, 403)
+        spec = dict(resolution='480P', duration_seconds=5, image_count=6, video_count=0, audio_count=0)
+        order = dict(action='quote', operation=reference, count=3, spec=spec, model_id=MODEL)
+        self.assertEqual(post(order).json(), dict(source='fal', model_id=MODEL, operation=reference,
+                         count=3, status='estimated', unit='USD', amount='0.99', reason=None))
+        for change in [dict(count=True), dict(spec=dict(spec, image_count=False)),
+                       dict(spec=dict(spec, prompt='text')), dict(spec=dict(spec, image_count=0))]:
+            self.assertEqual(post(order | change).status_code, 422)
+        seed = dict(order, model_id=SD2_MODEL, spec=dict(spec, resolution='720p'))
+        self.assertEqual(post(seed).json()['reason'], 'provider_usage_required')
+        audio = dict(resolution='768P', image_count=1, audio_count=1, video_count=0)
+        lip = dict(order, operation=sync, model_id=LIP_MODEL, spec=audio)
+        self.assertEqual(post(lip).json()['reason'], 'audio_duration_unknown')
+        self.assertEqual(post(dict(lip, spec=dict(audio, duration_seconds=5))).json()['amount'], '1.20')
+        self.clock.return_value = VALID_UNTIL
+        for data in [order, seed, dict(lip, spec=dict(audio, duration_seconds=5))]:
+            quote = post(data).json()
+            self.assertEqual(quote['reason'], 'pricing_review_required')
+            self.assertIsNone(quote['amount'])
+        entries[0]['execution_state'] = 'adapter_connected_unverified'
+        self.assertEqual(post(order).status_code, 422)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.gateway.calls.list('org')['total'], 0)
+
     def test_cost_by_counts_only(self):
         spec = dict(resolution='480P', duration=5, images=6, videos=0, audios=0)
         def quote(**changes):
