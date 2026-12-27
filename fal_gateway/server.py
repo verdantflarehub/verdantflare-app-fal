@@ -30,7 +30,7 @@ from .migration import backup_legacy, migrate_legacy, resolve_legacy_proxies
 from .activity import activity, ActivityUnavailable
 from .proxy import NetworkProxies, ProxyUnavailable, proxy_reference
 from .capabilities import load_metadata
-from .billing import BillingError, estimate, estimate_spec, fetch_bill
+from .billing import BillingError, fetch_bill
 from .errors import provider_failure, failure
 
 MODEL = "minimax/h3/reference-to-video"
@@ -697,17 +697,6 @@ def create_apps(gateway: Gateway | None = None, management_token: str | None = N
                                         headers={'Cache-Control': 'no-store'})
                 data, status = inquiry(await body(request, 4096), channel_metadata if gateway.accepting else None)
                 return JSONResponse(data, status_code=status, headers={'Cache-Control': 'no-store'})
-            if request.url.path == '/v1/cost':
-                if request.headers.get('x-caller-id') != 'video-mcp':
-                    raise APIError('forbidden', 403)
-                data = await body(request, 96 * 1024 * 1024)
-                if set(data) == {'model_id', 'spec'} and isinstance(data['model_id'], str):
-                    return respond(estimate_spec(data['model_id'], data['spec']))
-                if (set(data) != {'model_id', 'payload'} or not isinstance(data.get('model_id'), str)
-                        or data['model_id'] not in CALL_MODELS):
-                    raise APIError('invalid_request')
-                payload = gateway.validate_payload(data['payload'], data['model_id'])
-                return respond(estimate(data['model_id'], payload))
             if request.method == 'POST' and not gateway.accepting:
                 return respond({'error': 'channel_unavailable', 'schema_version': 1,
                                 'accepted': False, 'state': 'rejected'}, 503)
@@ -778,7 +767,6 @@ def create_apps(gateway: Gateway | None = None, management_token: str | None = N
     execution = Starlette(routes=[Route("/health", health), Route("/v1/submissions", execute, methods=["POST"]),
         Route('/v1/capabilities', execute, methods=['GET']),
         Route('/v1/budget', execute, methods=['POST']),
-        Route('/v1/cost', execute, methods=['POST']),
         Route('/v1/video-preflight', execute, methods=['POST']),
         Route('/v1/calls', execute, methods=['POST']),
         Route('/v1/calls/by-idempotency/{operation_id}', execute),

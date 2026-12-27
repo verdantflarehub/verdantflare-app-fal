@@ -282,9 +282,7 @@ class EstimateTest(unittest.TestCase):
         f = test_calls.CallsTest()
         f.setUp()
         try:
-            response = f.client.post('/v1/cost', headers=f.headers, json={'model_id': H3, 'payload': PAYLOAD})
-            self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.json()['estimate']['amount'], '0.25')
+            self.assertEqual(estimate(H3, PAYLOAD)['estimate']['amount'], '0.25')
             self.assertEqual(f.sent, [])
             self.assertEqual(f.submit(budget_limit='0.24').json()['error'], 'unsupported_parameter')
             self.assertEqual(f.sent, [])

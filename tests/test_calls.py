@@ -165,7 +165,7 @@ class CallsTest(unittest.TestCase):
         order = dict(action='quote', operation=reference, count=3, spec=spec, model_id=MODEL)
         self.assertEqual(post(order).json(), dict(source='fal', model_id=MODEL, operation=reference,
                          count=3, status='estimated', unit='USD', amount='0.99', reason=None))
-        for change in [dict(count=True), dict(spec=dict(spec, image_count=False)),
+        for change in [dict(count=True), dict(spec=dict(spec, image_count=False)), dict(spec=dict(spec, image_count=10)),
                        dict(spec=dict(spec, prompt='text')), dict(spec=dict(spec, image_count=0))]:
             self.assertEqual(post(order | change).status_code, 422)
         seed = dict(order, model_id=SD2_MODEL, spec=dict(spec, resolution='720p'))
@@ -184,22 +184,17 @@ class CallsTest(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(self.gateway.calls.list('org')['total'], 0)
 
-    def test_cost_by_counts_only(self):
-        spec = dict(resolution='480P', duration=5, images=6, videos=0, audios=0)
-        def quote(**changes):
-            return self.client.post('/v1/cost', headers=self.headers,
-                                    json={'model_id': MODEL, 'spec': spec | changes})
-        self.assertEqual(quote().json()['estimate']['amount'], '0.33')
-        for changes in (dict(images=True), dict(images=10), dict(prompt='private'), dict(images=0)):
-            self.assertEqual(quote(**changes).status_code, 400)
-        self.clock.return_value = VALID_UNTIL
-        self.assertIsNone(quote().json()['estimate']['amount'])
+    def test_only_budget_is_exposed(self):
+        for key in ("payload", "spec"):
+            self.assertEqual(self.client.post("/v1/cost", headers=self.headers,
+                             json={"model_id": MODEL, key: {}}).status_code, 404)
         self.assertEqual(self.sent, [])
-        self.assertEqual(self.gateway.calls.list('org')['total'], 0)
+        self.assertEqual(self.gateway.calls.list("org")["total"], 0)
 
     def test_expired_price_is_unknown_and_does_not_block_execution(self):
+        from fal_gateway.billing import estimate
         self.clock.return_value = VALID_UNTIL
-        quote = self.client.post('/v1/cost', headers=self.headers, json={'model_id': MODEL, 'payload': PAYLOAD}).json()
+        quote = estimate(MODEL, PAYLOAD)
         self.assertIsNone(quote['estimate']['amount'])
         self.assertEqual(quote['reason_code'], 'pricing_review_required')
         self.assertNotIn('rates', quote)
@@ -262,10 +257,8 @@ class CallsTest(unittest.TestCase):
     def test_lip_sync_measured_price_and_insufficient_budget(self):
         payload = {'image_url': 'data:image/png;base64,AAAA', 'audio_url': lip_audio(),
                    'resolution': '768P', 'enable_transcription': True, 'enable_safety_checker': True}
-        quote = self.client.post('/v1/cost', headers=self.headers,
-            json={'model_id': LIP_MODEL, 'payload': payload})
-        self.assertEqual(quote.status_code, 200)
-        self.assertEqual(quote.json()['estimate']['amount'], '0.40')
+        from fal_gateway.billing import estimate
+        self.assertEqual(estimate(LIP_MODEL, payload)['estimate']['amount'], '0.40')
         rejected = self.submit(model_id=LIP_MODEL, payload=payload, budget_limit='0.39')
         self.assertEqual(rejected.status_code, 422)
         self.assertEqual(rejected.json()['error'], 'unsupported_parameter')
