@@ -1,6 +1,9 @@
 """Read-only admission must agree with actual reservation gates."""
 import json
 import unittest
+from unittest.mock import patch
+
+from fal_gateway.billing import input_digest
 
 from fal_gateway.server import MODEL
 import test_calls
@@ -21,12 +24,15 @@ class VideoPreflightTest(unittest.TestCase):
         with self.fixture.store.connect() as db:
             return list(db.iterdump())
 
-    def test_quote_and_admission_create_no_call_or_reservation(self):
+    @patch('fal_gateway.calls.estimate', side_effect=AssertionError('unexpected estimate'))
+    def test_admission_without_quote_call_or_reservation(self, estimate):
+        self.addCleanup(estimate.assert_not_called)
         before = self.snapshot()
         result = self.query().json()
         self.assertTrue(result['can_submit'])
         self.assertEqual(result['account_id'], self.fixture.account['account_id'])
-        self.assertEqual(result['pricing']['estimate']['amount'], '0.25')
+        self.assertEqual(result['input_digest'], input_digest(MODEL, PAYLOAD))
+        self.assertEqual(result['pricing'], {'model_id': MODEL, 'input_digest': result['input_digest']})
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.fixture.sent, [])
 
@@ -68,9 +74,10 @@ class VideoPreflightTest(unittest.TestCase):
         self.assertEqual(self.query(payload={**PAYLOAD, 'arbitrary_url': 'https://invalid.example'}).status_code, 400)
         self.assertEqual(self.fixture.sent, [])
 
-    def test_draining_channel_is_not_admitted_but_quote_is_available(self):
+    def test_draining_channel_rejects_with_digest_only(self):
         self.fixture.gateway.accepting = False
         result = self.query().json()
         self.assertFalse(result['can_submit'])
         self.assertEqual(result['blocked_reason'], 'channel_unavailable')
-        self.assertEqual(result['pricing']['estimate']['amount'], '0.25')
+        self.assertEqual(result['input_digest'], input_digest(MODEL, PAYLOAD))
+        self.assertEqual(result['pricing'], {'model_id': MODEL, 'input_digest': result['input_digest']})
