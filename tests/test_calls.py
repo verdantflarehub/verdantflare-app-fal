@@ -79,7 +79,8 @@ class CallsTest(unittest.TestCase):
 
     def test_retired_fields_report_name_without_submission(self):
         for field in ('budget_limit', 'budget_unit', 'price_ceiling', 'budget_per_call',
-                      'total_budget', 'points', 'platform_points'):
+                      'total_budget', 'points', 'platform_points',
+                      'budget', 'quote_id', 'approval', 'approved', 'approval_id', 'budget_approved'):
             for extra in ({field: None}, {'payload': {**PAYLOAD, field: 0}}):
                 result = self.submit(**extra)
                 self.assertEqual(result.status_code, 422)

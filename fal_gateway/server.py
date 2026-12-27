@@ -55,7 +55,8 @@ class APIError(Exception):
 
 def check_execution_fields(data):
     payload = data.get('payload')
-    for field in ('budget_limit', 'budget_unit', 'price_ceiling', 'budget_per_call', 'total_budget', 'points', 'platform_points'):
+    for field in ('budget_limit', 'budget_unit', 'price_ceiling', 'budget_per_call', 'total_budget', 'points', 'platform_points',
+                  'budget', 'quote_id', 'approval', 'approved', 'approval_id', 'budget_approved'):
         if field in data or (isinstance(payload, dict) and field in payload):
             raise APIError('unsupported_parameter', 422, {'field': field})
 
