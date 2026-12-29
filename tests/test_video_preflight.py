@@ -32,7 +32,7 @@ class VideoPreflightTest(unittest.TestCase):
         self.assertTrue(result['can_submit'])
         self.assertEqual(result['account_id'], self.fixture.account['account_id'])
         self.assertEqual(result['input_digest'], input_digest(MODEL, PAYLOAD))
-        self.assertEqual(result['pricing'], {'model_id': MODEL, 'input_digest': result['input_digest']})
+        self.assertNotIn('pricing', result)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.fixture.sent, [])
 
@@ -80,4 +80,4 @@ class VideoPreflightTest(unittest.TestCase):
         self.assertFalse(result['can_submit'])
         self.assertEqual(result['blocked_reason'], 'channel_unavailable')
         self.assertEqual(result['input_digest'], input_digest(MODEL, PAYLOAD))
-        self.assertEqual(result['pricing'], {'model_id': MODEL, 'input_digest': result['input_digest']})
+        self.assertNotIn('pricing', result)

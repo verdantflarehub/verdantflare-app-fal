@@ -270,8 +270,6 @@ class Calls:
         digest = input_digest(model, payload)
         result = {'schema_version': 1, 'channel_id': 'fal', 'model_id': model,
                   'can_submit': False, 'blocked_reason': None, 'input_digest': digest,
-                  # Video 0.18.38 checks these two fields inside pricing.
-                  'pricing': {'model_id': model, 'input_digest': digest},
                   'observed_at': now(), 'account_id': None,
                   'admission_scope': 'local_account_ledger; rechecked_on_create'}
         try:
